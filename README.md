@@ -8,6 +8,8 @@
 
 ## 검증
 
+[부팅 실패 시 우선순위와 5단계 진단표](docs/worklog.md#부팅-실패-시-우선순위) · 단계가 불명확하면 먼저 실행 계정이 `agent-admin`인지 확인한다.
+
 - [수행 내역서와 최종 점검표](docs/worklog.md)
 - [변경 전에 작성한 복구 절차](docs/rollback.md)
 - [초기 설정 출력](evidence/setup.txt) · [권한·부팅·되돌리기 출력](evidence/verification.txt) · [새 SSH 세션 확인](evidence/ssh.txt)

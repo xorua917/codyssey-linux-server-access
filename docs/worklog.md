@@ -14,11 +14,38 @@
 | 일반 계정 실행과 리슨 | `ps -u agent-admin`, `ss -lntp sport = :15034`, 앱 표준 출력 | 5/5 OK, `Agent READY`, 같은 사용자로 실행된 런처·워커 2개와 `0.0.0.0:15034`를 확인했다. |
 | 되돌리기 | `ufw status numbered`, `getfacl`, 테스터의 `touch` | 허용 규칙을 제거했다가 재등록했다. ACL 제거 후 성공했던 테스터의 생성 요청은 재적용 후 거절됐다. |
 
+### 설정과 실제 접근 결과
+
+[초기 설정 출력](../evidence/setup.txt)의 `Port 20022`와 `PermitRootLogin no`를 유효 설정 및 리슨으로 대조한 뒤 [새 SSH 세션](../evidence/ssh.txt)에서 labops 접속을 확인했다. 포트 이동은 기본 22번 접속 시도에 대한 노출을 줄이지만 새 포트는 여전히 열려 있다. `ufw status verbose`는 `Default: deny (incoming)`이고 IPv4·IPv6 모두 20022/tcp와 15034/tcp만 허용했다. 다른 인바운드는 기본 거부 정책을 따른다.
+
+`id` 출력의 UID 및 추가 그룹을 권한 시험과 연결하면 다음과 같다.
+
+| 실행 주체 | 추가 그룹 | 권한 경계 |
+|---|---|---|
+| agent-admin (1003) | agent-common, agent-core | 앱 실행 및 로그 생성 |
+| agent-dev (1004) | agent-common, agent-core | 공용 자료 생성, 키 읽기·로그 쓰기 성공 |
+| agent-test (1005) | agent-common | 공용 ACL `user:agent-test:r-x`로 열람만 가능. `2770 agent-admin:agent-core` 아래 키 열기 시 `Permission denied` |
+| labops (1000) | 없음 | 공용 경로 하위 조회도 역할 계정과 결과가 다름 |
+
 UFW를 선택한 이유는 이 실습 정책을 기본 차단과 두 TCP 허용 규칙으로 표현하고 일반 계정에 상태 조회 한 동작만 위임할 수 있기 때문이다. 포트를 바꾼 뒤에도 인증은 계속 필요하다. 원격 root 로그인을 막으면 관리 작업을 일반 사용자로 시작해 필요한 명령에서만 승격할 수 있다. [OpenSSH 설정 설명](https://man.openbsd.org/sshd_config.5)
 
 `agent-dev`와 `agent-test`는 같은 공용 그룹을 쓰므로 그룹 비트 하나로 양쪽의 쓰기를 다르게 설정할 수 없다. 테스터의 이름 있는 ACL은 디렉터리에서 `r-x`를 주고, 기본 ACL은 새 일반 파일에도 쓰기 제한을 넘겨 준다. 기존 파일에는 그 파일의 ACL이 계속 적용된다. [Linux acl(5)](https://man7.org/linux/man-pages/man5/acl.5.html)
 
 `AGENT_KEY_PATH`는 키 파일이 들어 있는 디렉터리다. 절대 경로를 쓰면 로그인 셸과 cron의 시작 위치가 달라도 같은 자료를 연다. 시험 값도 로그와 Git 이력에 복제하면 회수가 어렵다. 경로·모드 및 앱의 파일 검증 성공만 기록했다.
+
+## 부팅 실패 시 우선순위
+
+**처음 의심할 단계는 [1/5] Checking User Account다.** 출력이 불분명하면 앱을 시작한 셸에서 `id -un`과 `id`로 `agent-admin`(UID 1003)인지 먼저 확인한다. 계정이 틀리면 홈과 그룹이 달라져 정상 경로에서도 읽기·쓰기가 거부될 수 있다. 실제로 설정 중 labops로 공용 폴더 아래의 ACL을 처음 조회했을 때 접근이 거절됐다. 앱 자체의 부팅 시험은 [5단계 모두 OK](../evidence/verification.txt)였다.
+
+로그가 있으면 이미 OK인 단계는 건너뛰고 **처음 OK가 빠진 단계**를 확인한다. 예를 들어 [1/5] 통과 후 새 셸에서만 실패한다면 [2/5] 환경변수부터 살핀다.
+
+| 순서 | 확인 방법과 판단 |
+|---|---|
+| [1/5] 실행 계정 | `sudo -iu agent-admin`으로 로그인 셸을 연 뒤 실행 주체와 그룹을 대조한다. root 실행으로 권한 오류를 숨기지 않는다. |
+| [2/5] 환경변수 | `AGENT_HOME`은 실행 기준, `AGENT_UPLOAD_DIR`은 공용 자료, `AGENT_KEY_PATH`는 제한된 키 디렉터리, `AGENT_LOG_DIR`은 로그 목적지다. 아래 환경변수 출력의 절대 경로 네 개와 `AGENT_PORT=15034`를 대조한다. |
+| [3/5] 필수 파일 | `test -r "$AGENT_KEY_PATH/secret.key"`로 읽을 수 있는지만 확인한다. 실패하면 `namei -l`로 상위 경로를 확인한다. 키 값은 출력하지 않는다. |
+| [4/5] 포트 | 기동 전 `ss -lnt 'sport = :15034'`에 기존 리슨이 있는지 확인한다. UFW 허용과 로컬 포트 점유는 서로 다른 문제다. |
+| [5/5] 로그 | `test -d "$AGENT_LOG_DIR" && test -x "$AGENT_LOG_DIR" && test -w "$AGENT_LOG_DIR"`로 디렉터리 존재·탐색·쓰기를 확인한다. 기존 로그 파일의 쓰기 권한도 따로 본다. |
 
 ## 부팅과 실제 리슨
 
